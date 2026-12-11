@@ -1,14 +1,17 @@
 # mp3-organizer
 
-Finds MP3 learning tracks in a folder, extracts the song title, vocal part, and
-leftover details from each filename, and moves the files into:
+Finds MP3 learning tracks and PDFs in a folder, extracts the song title, vocal
+part, and leftover details from each filename, and moves the files into:
 
 ```
-OUTPUT/<Song Title>/<Song Title> - <Vocal Part> - <leftover bits>.mp3
+OUTPUT/<Song Title>/<Song Title> - <Vocal Part> - <leftover bits>.<extension>
 ```
 
 For example, `Polecat II/Caroline/caroline_-_bari_predominant.mp3` becomes
 `Caroline/Caroline - Baritone - predominant.mp3`.
+PDFs use the same naming rules, retaining their `.pdf` extension; for example,
+`Caroline/Score.pdf` becomes `Caroline/Caroline - Score.pdf` when the folder's
+learning tracks identify the song. PDF names do not change MP3 naming.
 Tracks inside source folders named `Archived Music` or `Christmas`
 (case-insensitive) go to `OUTPUT/Archived Music/<Song Title>/` or
 `OUTPUT/Christmas/<Song Title>/` respectively. Nested categories retain their
@@ -33,10 +36,10 @@ python -m mp3_organizer "D:\Learning Tracks" "D:\Song Library" --copy
 Options:
 
 - `--dry-run`: print planned moves without changing files.
-- `--copy`: copy files into the output folder, leaving the originals in place.
+- `--copy`: copy MP3s and PDFs into the output folder, leaving originals in place.
 - `--overwrite`: replace existing destination files. Combine with `--dry-run` to
   preview which files would be replaced.
-- `--no-recursive`: only process MP3s directly inside the input folder.
+- `--no-recursive`: only process MP3s and PDFs directly inside the input folder.
 
 In Windows PowerShell 5.1, don't end a quoted path with a backslash
 (`'D:\Learning Tracks\'`): Windows reads `\"` as an escaped quote and merges the

@@ -1,4 +1,4 @@
-﻿"""Plan and perform moves of MP3 files into per-song folders."""
+﻿"""Plan and perform moves of learning tracks and PDFs into per-song folders."""
 
 from __future__ import annotations
 
@@ -30,16 +30,20 @@ def safe_name(name: str) -> str:
     return _INVALID_CHARS.sub("", name).strip().rstrip(".").strip()
 
 
-def find_mp3s(input_dir: Path, recursive: bool = True, exclude: Path | None = None) -> list[Path]:
+def _find_files(input_dir: Path, suffix: str, recursive: bool, exclude: Path | None) -> list[Path]:
     candidates = input_dir.rglob("*") if recursive else input_dir.glob("*")
     files = []
     for path in candidates:
-        if not path.is_file() or path.suffix.lower() != ".mp3":
+        if not path.is_file() or path.suffix.lower() != suffix:
             continue
         if exclude is not None and path.resolve().is_relative_to(exclude.resolve()):
             continue
         files.append(path)
     return sorted(files)
+
+
+def find_mp3s(input_dir: Path, recursive: bool = True, exclude: Path | None = None) -> list[Path]:
+    return _find_files(input_dir, ".mp3", recursive, exclude)
 
 
 def _ancestors(path: Path, root: Path) -> list[Path]:
@@ -120,11 +124,13 @@ def plan_moves(input_dir: Path, output_dir: Path, recursive: bool = True, overwr
     output_dir = output_dir.resolve()
     exclude = output_dir if output_dir != input_dir else None
     files = [path.resolve() for path in find_mp3s(input_dir, recursive, exclude)]
-    ancestors = {path: _ancestors(path, input_dir) for path in files}
-    names = {path: [folder.name for folder in ancestors[path]] for path in files}
+    pdf_files = [path.resolve() for path in _find_files(input_dir, ".pdf", recursive, exclude)]
+    all_files = files + pdf_files
+    ancestors = {path: _ancestors(path, input_dir) for path in all_files}
+    names = {path: [folder.name for folder in ancestors[path]] for path in all_files}
     categories = {"archived music": "Archived Music", "christmas": "Christmas"}
     destination_roots: dict[Path, Path] = {}
-    for path in files:
+    for path in all_files:
         category_names: list[str] = []
         for folder in [input_dir, *reversed(ancestors[path])]:
             category = categories.get(folder.name.casefold())
@@ -172,7 +178,7 @@ def plan_moves(input_dir: Path, output_dir: Path, recursive: bool = True, overwr
                 parsed.title = sibling_titles[folder].most_common(1)[0][0]
 
     canonical_by_root: dict[Path, dict[str, str]] = {}
-    for root in set(destination_roots.values()):
+    for root in {destination_roots[path] for path in files}:
         group = {path: parsed for path, parsed in parsed_files.items() if destination_roots[path] == root and parsed}
         fuzzy = {parsed.title for parsed in group.values() if parsed.title_folder is None}
         existing = [p.name for p in root.iterdir() if p.is_dir()] if root.is_dir() else []
@@ -183,16 +189,13 @@ def plan_moves(input_dir: Path, output_dir: Path, recursive: bool = True, overwr
 
     planned: list[PlannedMove] = []
     claimed: set[str] = set()
-    for path in files:
-        parsed = parsed_files[path]
-        if parsed is not None:
-            canonical = canonical_by_root[destination_roots[path]]
-            parsed.title = canonical.get(parsed.title, parsed.title)
+
+    def add_plan(path: Path, parsed: ParsedName | None) -> None:
         if parsed is None or not safe_name(parsed.title):
             planned.append(PlannedMove(path, None, parsed, "could not determine song title"))
-            continue
+            return
 
-        destination = destination_roots[path] / safe_name(parsed.title) / f"{safe_name(parsed.filename)}.mp3"
+        destination = destination_roots[path] / safe_name(parsed.title) / f"{safe_name(parsed.filename)}{path.suffix.lower()}"
         claim = str(destination).casefold()
         exists = destination.exists() or destination.is_symlink()
         if destination == path or (exists and destination.is_file() and destination.samefile(path)):
@@ -205,6 +208,83 @@ def plan_moves(input_dir: Path, output_dir: Path, recursive: bool = True, overwr
             reason = None
             claimed.add(claim)
         planned.append(PlannedMove(path, destination, parsed, reason, will_overwrite=exists and reason is None))
+
+    for path in files:
+        parsed = parsed_files[path]
+        if parsed is not None:
+            canonical = canonical_by_root[destination_roots[path]]
+            parsed.title = canonical.get(parsed.title, parsed.title)
+        add_plan(path, parsed)
+
+    # A folder with tracks for only one song supplies that song's title to PDFs
+    # such as "Score.pdf"; collection folders with several songs do not.
+    folder_songs: dict[tuple[Path, Path], set[str]] = {}
+    for move in planned:
+        if move.parsed is None or move.destination is None:
+            continue
+        root = destination_roots[move.source]
+        folders = list(ancestors[move.source])
+        input_key = key(input_dir.name)
+        if len(input_key) >= MIN_CANONICAL_KEY_LENGTH and key(move.parsed.title).startswith(input_key):
+            folders.append(input_dir)
+        for folder in folders:
+            if folder.name.casefold() not in categories:
+                folder_songs.setdefault((root, folder), set()).add(move.parsed.title)
+
+    pdf_title_folders = set(title_folders)
+    pdf_exact_folders = set(exact_folders)
+    for path in pdf_files:
+        parsed = parse_filename(path.stem, names[path])
+        if parsed and parsed.title_folder:
+            folder = next(f for f in ancestors[path] if f.name == parsed.title_folder)
+            nearest = next((f for f in ancestors[path] if not part_folder(f.name)), None)
+            if folder == nearest:
+                pdf_title_folders.add(folder)
+                if parsed.exact_folder:
+                    pdf_exact_folders.add(folder)
+
+    for path in pdf_files:
+        root = destination_roots[path]
+        canonical = canonical_by_root.get(root, {})
+        titles_by_key = {key(title): title for title in canonical.values()}
+        folders = [*ancestors[path], input_dir]
+        song_folder = next(
+            (folder for folder in folders if len(folder_songs.get((root, folder), set())) == 1),
+            None,
+        )
+        known_folders = set(pdf_title_folders)
+        if song_folder is not None:
+            known_folders.add(song_folder)
+        parsed = parse_filename(
+            path.stem,
+            [f.name for f in folders],
+            [f.name for f in folders if f in known_folders],
+            [f.name for f in folders if f in pdf_exact_folders],
+        )
+        if (
+            parsed and song_folder is None and parsed.title_folder is None
+            and path.parent != input_dir and path.parent.name.casefold() not in categories
+            and path.parent.name.casefold() not in {"tags", "scores", "sheet music"}
+            and key(parsed.title) not in titles_by_key and not folder_songs.get((root, path.parent))
+        ):
+            parsed = parse_filename(
+                path.stem,
+                [f.name for f in folders],
+                [f.name for f in folders if f in known_folders or f == path.parent],
+                [f.name for f in folders if f in pdf_exact_folders],
+            )
+        if parsed and song_folder:
+            song_title = next(iter(folder_songs[(root, song_folder)]))
+            if not key(song_title).startswith(key(parsed.title)) and not parsed.inherited:
+                detail = parsed.title
+                if detail.casefold().startswith(song_title.casefold() + " "):
+                    detail = detail[len(song_title):].strip()
+                parsed.leftovers.insert(0, detail)
+            parsed.title = song_title
+        elif parsed:
+            parsed.title = titles_by_key.get(key(parsed.title), parsed.title)
+        add_plan(path, parsed)
+
     return planned
 
 

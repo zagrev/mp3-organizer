@@ -13,11 +13,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="mp3-organizer",
         description=(
-            "Move (or copy) MP3 learning tracks into OUTPUT/<Song Title>/"
-            "<Song Title> - <Vocal Part> - <details>.mp3"
+            "Move (or copy) MP3 learning tracks and PDFs into OUTPUT/<Song Title>/"
+            "<Song Title> - <Vocal Part> - <details>.<extension>"
         ),
     )
-    parser.add_argument("input", type=Path, help="folder to search for MP3 files")
+    parser.add_argument("input", type=Path, help="folder to search for MP3 and PDF files")
     parser.add_argument("output", type=Path, help="folder to move organized files into")
     parser.add_argument("--dry-run", action="store_true", help="show planned moves without changing files")
     parser.add_argument("--no-recursive", dest="recursive", action="store_false", help="do not search subfolders")

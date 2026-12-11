@@ -48,6 +48,83 @@ class OrganizerTest(unittest.TestCase):
         self.assertTrue(source.exists())
         self.assertEqual((self.output / "Caroline" / "Caroline - Baritone.mp3").read_bytes(), source.read_bytes())
 
+    def test_pdfs_follow_song_folder_and_copy_mode(self):
+        track = self.touch("Christmas/Caroline/caroline_-_bari.mp3")
+        score = self.touch("Christmas/Caroline/Score.PDF")
+        pdf_only = self.touch("Archived Music/Amazing Grace/Amazing Grace - Score.pdf")
+        with redirect_stdout(io.StringIO()):
+            main([str(self.input), str(self.output), "--copy"])
+        for source, relative in [
+            (track, "Christmas/Caroline/Caroline - Baritone.mp3"),
+            (score, "Christmas/Caroline/Caroline - Score.pdf"),
+            (pdf_only, "Archived Music/Amazing Grace/Amazing Grace - Score.pdf"),
+        ]:
+            self.assertTrue(source.exists())
+            self.assertEqual((self.output / relative).read_bytes(), source.read_bytes())
+
+    def test_pdfs_follow_move_overwrite_and_dry_run(self):
+        score = self.touch("Caroline/Caroline - Score.pdf")
+        existing = self.touch("Caroline/Caroline - Score.pdf", self.output)
+        existing.write_bytes(b"old PDF")
+        original = existing.read_bytes()
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            main([str(self.input), str(self.output), "--overwrite", "--dry-run"])
+        self.assertIn(f"->  {existing.relative_to(self.output)}  (overwrite)", stdout.getvalue())
+        self.assertEqual(existing.read_bytes(), original)
+        self.assertTrue(score.exists())
+        expected = score.read_bytes()
+        with redirect_stdout(io.StringIO()):
+            main([str(self.input), str(self.output), "--overwrite"])
+        self.assertFalse(score.exists())
+        self.assertEqual(existing.read_bytes(), expected)
+
+    def test_pdf_does_not_change_mp3_naming(self):
+        self.touch("Friends/Friends Keychange - Slow.mp3")
+        before = plan_moves(self.input, self.output)[0].destination
+        self.touch("Friends/Friends.pdf")
+        planned = plan_moves(self.input, self.output)
+        self.assertEqual(next(m.destination for m in planned if m.source.suffix == ".mp3"), before)
+
+    def test_pdf_uses_extended_song_title_without_repeating_short_title(self):
+        self.touch("A Dream is a Wish/01_a_dream_is_a_wish_your_heart_makes_-_full_mix.mp3")
+        pdf = self.touch("A Dream is a Wish/A Dream is a Wish.pdf")
+        planned = {m.source: m for m in plan_moves(self.input, self.output)}
+        self.assertEqual(
+            planned[pdf].destination,
+            self.output / "A Dream is a Wish Your Heart Makes" / "A Dream is a Wish Your Heart Makes.pdf",
+        )
+
+    def test_pdf_in_song_input_root_uses_track_title(self):
+        self.touch("Caroline/caroline_-_bari.mp3")
+        pdf = self.touch("Caroline/Score.pdf")
+        planned = {m.source: m for m in plan_moves(self.input / "Caroline", self.output, recursive=False)}
+        self.assertEqual(planned[pdf].destination, self.output / "Caroline" / "Caroline - Score.pdf")
+
+    def test_pdf_only_song_folder_supplies_title(self):
+        pdf = self.touch("Archived Music/Caroline/Score.pdf")
+        lyrics = self.touch("Archived Music/Caroline/Lyrics.pdf")
+        planned = {m.source: m for m in plan_moves(self.input, self.output)}
+        self.assertEqual(planned[pdf].destination, self.output / "Archived Music" / "Caroline" / "Caroline - Score.pdf")
+        self.assertEqual(planned[lyrics].destination,
+                         self.output / "Archived Music" / "Caroline" / "Caroline - Lyrics.pdf")
+
+    def test_pdf_collection_uses_track_title_not_collection_name(self):
+        self.touch("Christmas/Silent Night/Silent Night - Lead.mp3")
+        pdf = self.touch("Christmas/Scores/Silent Night.pdf")
+        planned = {m.source: m for m in plan_moves(self.input, self.output)}
+        self.assertEqual(planned[pdf].destination, self.output / "Christmas" / "Silent Night" / "Silent Night.pdf")
+
+    def test_existing_pdf_is_skipped_without_overwrite(self):
+        source = self.touch("Caroline/Caroline - Score.pdf")
+        existing = self.touch("Caroline/Caroline - Score.pdf", self.output)
+        existing.write_bytes(b"existing PDF")
+        planned = plan_moves(self.input, self.output)
+        self.assertEqual(planned[0].skip_reason, "destination already exists")
+        self.assertEqual(apply_moves(planned, copy=True), 0)
+        self.assertTrue(source.exists())
+        self.assertEqual(existing.read_bytes(), b"existing PDF")
+
     def test_moves_sample_tree_into_song_folders(self):
         for line in SAMPLES.read_text().splitlines():
             self.touch(line)
