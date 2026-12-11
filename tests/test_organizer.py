@@ -127,14 +127,56 @@ class OrganizerTest(unittest.TestCase):
             self.output / "Archived Music" / "Lida rose" / "Lida rose - Lead.mp3",
         )
 
+    def test_christmas_tracks_are_separate_from_other_tracks(self):
+        active = self.touch("Caroline/caroline_-_bari.mp3")
+        christmas = self.touch("Collection/christmas/Caroline/caroline_-_bari.mp3")
+        existing = self.touch("Christmas/Caroline/Caroline - Baritone.mp3", self.output)
+        planned = {m.source: m for m in plan_moves(self.input, self.output)}
+        self.assertEqual(planned[active].destination, self.output / "Caroline" / "Caroline - Baritone.mp3")
+        self.assertIsNone(planned[active].skip_reason)
+        self.assertEqual(planned[christmas].destination, existing)
+        self.assertEqual(planned[christmas].skip_reason, "destination already exists")
+
+    def test_christmas_input_root_copies_to_christmas(self):
+        source = self.touch("Christmas/Caroline/caroline_-_bari.mp3")
+        planned = plan_moves(self.input / "Christmas", self.output)
+        destination = self.output / "Christmas" / "Caroline" / "Caroline - Baritone.mp3"
+        self.assertEqual(planned[0].destination, destination)
+        self.assertEqual(apply_moves(planned, copy=True), 1)
+        self.assertEqual(destination.read_bytes(), source.read_bytes())
+
+    def test_nested_categories_keep_source_order(self):
+        archived_christmas = self.touch("Archived Music/Christmas/Caroline/caroline_-_bari.mp3")
+        christmas_archived = self.touch("Christmas/Archived Music/Caroline/caroline_-_bari.mp3")
+        planned = {m.source: m for m in plan_moves(self.input, self.output)}
+        self.assertEqual(
+            planned[archived_christmas].destination,
+            self.output / "Archived Music" / "Christmas" / "Caroline" / "Caroline - Baritone.mp3",
+        )
+        self.assertEqual(
+            planned[christmas_archived].destination,
+            self.output / "Christmas" / "Archived Music" / "Caroline" / "Caroline - Baritone.mp3",
+        )
+        self.assertTrue(all(not move.skip_reason for move in planned.values()))
+
+    def test_christmas_track_reuses_existing_christmas_song_folder(self):
+        self.touch("Christmas/Lida Rose/lida rose - lead.mp3")
+        (self.output / "Lida Rose").mkdir(parents=True)
+        (self.output / "Christmas" / "Lida rose").mkdir(parents=True)
+        planned = plan_moves(self.input, self.output)
+        self.assertEqual(
+            planned[0].destination,
+            self.output / "Christmas" / "Lida rose" / "Lida rose - Lead.mp3",
+        )
+
     def destinations(self):
         return sorted(str(m.destination.relative_to(self.output)) for m in plan_moves(self.input, self.output))
 
     def test_category_folder_does_not_title_nested_songs(self):
         self.touch("Christmas/Collection/Christmas Tree - Lead.mp3")
         self.touch("Christmas/Collection/Silent Night - Lead.mp3")
-        self.assertEqual(self.destinations(), [str(Path("Christmas Tree/Christmas Tree - Lead.mp3")),
-                                               str(Path("Silent Night/Silent Night - Lead.mp3"))])
+        self.assertEqual(self.destinations(), [str(Path("Christmas/Christmas Tree/Christmas Tree - Lead.mp3")),
+                                               str(Path("Christmas/Silent Night/Silent Night - Lead.mp3"))])
 
     def test_merges_abbreviations_across_folders_but_not_versions_in_one_folder(self):
         self.touch("Songs/Tenor/03 Angels From the Realm - Tenor.mp3")

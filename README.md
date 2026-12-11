@@ -9,9 +9,11 @@ OUTPUT/<Song Title>/<Song Title> - <Vocal Part> - <leftover bits>.mp3
 
 For example, `Polecat II/Caroline/caroline_-_bari_predominant.mp3` becomes
 `Caroline/Caroline - Baritone - predominant.mp3`.
-Tracks inside a source folder named `Archived Music` (case-insensitive) go to
-`OUTPUT/Archived Music/<Song Title>/` instead. Active and archived tracks are
-checked for existing files separately.
+Tracks inside source folders named `Archived Music` or `Christmas`
+(case-insensitive) go to `OUTPUT/Archived Music/<Song Title>/` or
+`OUTPUT/Christmas/<Song Title>/` respectively. Nested categories retain their
+source order. Tracks in different categories are checked for existing files
+separately.
 
 ## Usage
 
@@ -30,7 +32,7 @@ python -m mp3_organizer "D:\Learning Tracks" "D:\Song Library" --copy
 
 Options:
 
-- `-n`, `--dry-run`: print planned moves without changing files.
+- `--dry-run`: print planned moves without changing files.
 - `--copy`: copy files into the output folder, leaving the originals in place.
 - `--no-recursive`: only process MP3s directly inside the input folder.
 

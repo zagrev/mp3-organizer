@@ -121,13 +121,15 @@ def plan_moves(input_dir: Path, output_dir: Path, recursive: bool = True) -> lis
     files = [path.resolve() for path in find_mp3s(input_dir, recursive, exclude)]
     ancestors = {path: _ancestors(path, input_dir) for path in files}
     names = {path: [folder.name for folder in ancestors[path]] for path in files}
-    archive_roots = {
-        path: output_dir / "Archived Music"
-        if input_dir.name.casefold() == "archived music"
-        or any(folder.name.casefold() == "archived music" for folder in ancestors[path])
-        else output_dir
-        for path in files
-    }
+    categories = {"archived music": "Archived Music", "christmas": "Christmas"}
+    destination_roots: dict[Path, Path] = {}
+    for path in files:
+        category_names: list[str] = []
+        for folder in [input_dir, *reversed(ancestors[path])]:
+            category = categories.get(folder.name.casefold())
+            if category and category not in category_names:
+                category_names.append(category)
+        destination_roots[path] = output_dir.joinpath(*category_names)
 
     # Folders that a file directly inside names as the song title also title
     # nested files such as "Slow Tracks/full_mix-very slow keychange.mp3". A
@@ -169,8 +171,8 @@ def plan_moves(input_dir: Path, output_dir: Path, recursive: bool = True) -> lis
                 parsed.title = sibling_titles[folder].most_common(1)[0][0]
 
     canonical_by_root: dict[Path, dict[str, str]] = {}
-    for root in set(archive_roots.values()):
-        group = {path: parsed for path, parsed in parsed_files.items() if archive_roots[path] == root and parsed}
+    for root in set(destination_roots.values()):
+        group = {path: parsed for path, parsed in parsed_files.items() if destination_roots[path] == root and parsed}
         fuzzy = {parsed.title for parsed in group.values() if parsed.title_folder is None}
         existing = [p.name for p in root.iterdir() if p.is_dir()] if root.is_dir() else []
         key_dirs: dict[str, set[Path]] = {}
@@ -183,13 +185,13 @@ def plan_moves(input_dir: Path, output_dir: Path, recursive: bool = True) -> lis
     for path in files:
         parsed = parsed_files[path]
         if parsed is not None:
-            canonical = canonical_by_root[archive_roots[path]]
+            canonical = canonical_by_root[destination_roots[path]]
             parsed.title = canonical.get(parsed.title, parsed.title)
         if parsed is None or not safe_name(parsed.title):
             planned.append(PlannedMove(path, None, parsed, "could not determine song title"))
             continue
 
-        destination = archive_roots[path] / safe_name(parsed.title) / f"{safe_name(parsed.filename)}.mp3"
+        destination = destination_roots[path] / safe_name(parsed.title) / f"{safe_name(parsed.filename)}.mp3"
         claim = str(destination).casefold()
         if destination == path:
             reason = "already organized"
