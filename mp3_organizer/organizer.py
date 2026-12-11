@@ -22,6 +22,7 @@ class PlannedMove:
     destination: Path | None
     parsed: ParsedName | None = None
     skip_reason: str | None = None
+    will_overwrite: bool = False
 
 
 def safe_name(name: str) -> str:
@@ -114,7 +115,7 @@ def _canonical_titles(
     return mapping
 
 
-def plan_moves(input_dir: Path, output_dir: Path, recursive: bool = True) -> list[PlannedMove]:
+def plan_moves(input_dir: Path, output_dir: Path, recursive: bool = True, overwrite: bool = False) -> list[PlannedMove]:
     input_dir = input_dir.resolve()
     output_dir = output_dir.resolve()
     exclude = output_dir if output_dir != input_dir else None
@@ -193,26 +194,33 @@ def plan_moves(input_dir: Path, output_dir: Path, recursive: bool = True) -> lis
 
         destination = destination_roots[path] / safe_name(parsed.title) / f"{safe_name(parsed.filename)}.mp3"
         claim = str(destination).casefold()
-        if destination == path:
+        exists = destination.exists() or destination.is_symlink()
+        if destination == path or (exists and destination.is_file() and destination.samefile(path)):
             reason = "already organized"
         elif claim in claimed:
             reason = "another file in this run uses the same destination"
-        elif destination.exists():
+        elif exists and (not overwrite or destination.is_symlink() or not destination.is_file()):
             reason = "destination already exists"
         else:
             reason = None
             claimed.add(claim)
-        planned.append(PlannedMove(path, destination, parsed, reason))
+        planned.append(PlannedMove(path, destination, parsed, reason, will_overwrite=exists and reason is None))
     return planned
 
 
-def apply_moves(planned: list[PlannedMove], copy: bool = False) -> int:
+def apply_moves(planned: list[PlannedMove], copy: bool = False, overwrite: bool = False) -> int:
     """Move (or copy, keeping the source) each planned file; return the count."""
     moved = 0
     for move in planned:
         if move.skip_reason or move.destination is None:
             continue
         move.destination.parent.mkdir(parents=True, exist_ok=True)
+        if move.destination.is_symlink() or (
+            move.destination.exists() and (not overwrite or not move.destination.is_file())
+        ):
+            raise FileExistsError(f"Destination already exists: {move.destination}")
+        if move.destination.exists() and move.destination.samefile(move.source):
+            raise shutil.SameFileError(f"Source and destination are the same file: {move.source}")
         if copy:
             shutil.copy2(move.source, move.destination)
         else:

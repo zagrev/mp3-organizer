@@ -72,6 +72,63 @@ class OrganizerTest(unittest.TestCase):
         self.assertTrue(source.exists())
         self.assertEqual(existing.read_bytes(), b"Caroline/Caroline - Baritone.mp3")
 
+    def test_overwrite_dry_run_identifies_existing_destination(self):
+        source = self.touch("Caroline/caroline_-_bari.mp3")
+        existing = self.touch("Caroline/Caroline - Baritone.mp3", self.output)
+        original = existing.read_bytes()
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            main([str(self.input), str(self.output), "--copy", "--overwrite", "--dry-run"])
+        self.assertIn(f"->  {existing.relative_to(self.output)}  (overwrite)", stdout.getvalue())
+        self.assertEqual(existing.read_bytes(), original)
+        self.assertTrue(source.exists())
+
+    def test_overwrite_replaces_existing_file_for_copy_and_move(self):
+        for copy in (True, False):
+            with self.subTest(copy=copy):
+                source = self.touch("Caroline/caroline_-_bari.mp3")
+                existing = self.touch("Caroline/Caroline - Baritone.mp3", self.output)
+                expected = source.read_bytes()
+                args = [str(self.input), str(self.output), "--overwrite"]
+                if copy:
+                    args.append("--copy")
+                with redirect_stdout(io.StringIO()):
+                    main(args)
+                self.assertEqual(existing.read_bytes(), expected)
+                self.assertEqual(source.exists(), copy)
+
+    def test_overwrite_does_not_replace_multiple_sources_in_one_run(self):
+        self.touch("Caroline/caroline_-_bari.mp3")
+        self.touch("Other/Caroline/caroline_-_bari.mp3")
+        self.touch("Caroline/Caroline - Baritone.mp3", self.output)
+        planned = plan_moves(self.input, self.output, overwrite=True)
+        self.assertEqual([m.skip_reason for m in planned],
+                         [None, "another file in this run uses the same destination"])
+
+    def test_overwrite_does_not_replace_directories_or_the_source(self):
+        source = self.touch("Caroline/caroline_-_bari.mp3")
+        destination = self.output / "Caroline" / "Caroline - Baritone.mp3"
+        destination.mkdir(parents=True)
+        planned = plan_moves(self.input, self.output, overwrite=True)
+        self.assertIsNotNone(planned[0].skip_reason)
+        self.assertEqual(apply_moves(planned, copy=True, overwrite=True), 0)
+        self.assertTrue(source.exists())
+        self.assertTrue(destination.is_dir())
+
+        organized = self.touch("Caroline/Caroline - Baritone.mp3")
+        planned = plan_moves(self.input, self.input, overwrite=True)
+        self.assertEqual(next(m.skip_reason for m in planned if m.source == organized), "already organized")
+
+    def test_execution_refuses_unexpected_existing_destination(self):
+        source = self.touch("Caroline/caroline_-_bari.mp3")
+        planned = plan_moves(self.input, self.output)
+        existing = self.touch("Caroline/Caroline - Baritone.mp3", self.output)
+        original = existing.read_bytes()
+        with self.assertRaises(FileExistsError):
+            apply_moves(planned, copy=True)
+        self.assertEqual(existing.read_bytes(), original)
+        self.assertTrue(source.exists())
+
     def test_skip_output_shows_destination_and_reason(self):
         source = self.touch("Caroline/caroline_-_bari.mp3")
         existing = self.touch("Caroline/Caroline - Baritone.mp3", self.output)

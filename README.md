@@ -34,6 +34,8 @@ Options:
 
 - `--dry-run`: print planned moves without changing files.
 - `--copy`: copy files into the output folder, leaving the originals in place.
+- `--overwrite`: replace existing destination files. Combine with `--dry-run` to
+  preview which files would be replaced.
 - `--no-recursive`: only process MP3s directly inside the input folder.
 
 In Windows PowerShell 5.1, don't end a quoted path with a backslash
@@ -71,9 +73,11 @@ Optionally install the `mp3-organizer` command with `pip install -e .`.
 - Leading track numbers (`01 `, `10_`) and stray `.mp3` text are removed;
   underscores become spaces or apostrophes (`It_s` becomes `It's`).
 
-Files are never overwritten. A file is skipped when its destination already
-exists or another file in the same run maps to the same name. An output folder
-inside the input folder is ignored while searching.
+Existing destination files are skipped unless `--overwrite` is specified.
+When multiple files in the same run map to one destination, only the first is
+processed, even with `--overwrite`. Destination directories and symbolic links
+are not overwritten. An output folder inside the input folder is ignored while
+searching.
 
 ## Tests
 
