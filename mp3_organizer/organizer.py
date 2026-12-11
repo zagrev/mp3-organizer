@@ -1,0 +1,219 @@
+﻿"""Plan and perform moves of MP3 files into per-song folders."""
+
+from __future__ import annotations
+
+import re
+import shutil
+from collections import Counter
+from dataclasses import dataclass
+from difflib import SequenceMatcher
+from pathlib import Path
+
+from .parser import ParsedName, _part_folder as part_folder, key, parse_filename
+
+_INVALID_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+CANONICAL_MATCH_THRESHOLD = 0.9
+MIN_CANONICAL_KEY_LENGTH = 8
+
+
+@dataclass
+class PlannedMove:
+    source: Path
+    destination: Path | None
+    parsed: ParsedName | None = None
+    skip_reason: str | None = None
+
+
+def safe_name(name: str) -> str:
+    """Make a name valid as a Windows/macOS/Linux path component."""
+    return _INVALID_CHARS.sub("", name).strip().rstrip(".").strip()
+
+
+def find_mp3s(input_dir: Path, recursive: bool = True, exclude: Path | None = None) -> list[Path]:
+    candidates = input_dir.rglob("*") if recursive else input_dir.glob("*")
+    files = []
+    for path in candidates:
+        if not path.is_file() or path.suffix.lower() != ".mp3":
+            continue
+        if exclude is not None and path.resolve().is_relative_to(exclude.resolve()):
+            continue
+        files.append(path)
+    return sorted(files)
+
+
+def _ancestors(path: Path, root: Path) -> list[Path]:
+    """Folders between the file and the input root (exclusive), nearest first."""
+    folders = []
+    parent = path.parent
+    while parent != root and root in parent.parents:
+        folders.append(parent)
+        parent = parent.parent
+    return folders
+
+
+def _clean_folder_name(name: str) -> bool:
+    letters = [c for c in name if c.isalpha()]
+    return bool(letters) and "_" not in name and not name[0].isdigit() and not all(c.isupper() for c in letters)
+
+
+def _canonical_titles(
+    titles: list[str], fuzzy: set[str], existing: list[str], key_dirs: dict[str, set[Path]] | None = None
+) -> dict[str, str]:
+    """Map title variants to one spelling.
+
+    Titles with the same letters ("In the Good Old Summer Time") always merge,
+    adopting a cleanly named existing output folder when there is one. Titles
+    read from filenames (``fuzzy``) also merge into near-identical spellings
+    and longer titles they abbreviate ("Angels From the Realm"). Titles
+    sharing a folder are versions ("Home For The Holidays New with Tag"),
+    not abbreviations. ``key_dirs`` maps title keys to their source folders.
+    """
+    key_dirs = key_dirs or {}
+    counts = Counter(titles)
+    by_key: dict[str, str] = {}
+    for title in sorted(set(titles), key=lambda t: (-counts[t], t)):
+        by_key.setdefault(key(title), title)
+    key_counts: Counter[str] = Counter(key(t) for t in titles)
+    for name in sorted(existing):
+        if key(name) in by_key and _clean_folder_name(name):
+            by_key[key(name)] = name
+
+    targets = [k for k, t in by_key.items() if "(" not in t and " - " not in t]
+
+    def better(target: str, source: str) -> bool:
+        if len(target) != len(source):
+            return len(target) > len(source)
+        return (key_counts[target], -len(target), target) > (key_counts[source], -len(source), source)
+
+    step: dict[str, str] = {}
+    for title in set(titles):
+        title_key = key(title)
+        if title not in fuzzy or len(title_key) < MIN_CANONICAL_KEY_LENGTH:
+            continue
+        best: tuple[float, str] | None = None
+        for target in targets:
+            if target == title_key or not better(target, title_key):
+                continue
+            ratio = max(
+                SequenceMatcher(None, title_key, target).ratio(),
+                SequenceMatcher(None, title_key, target[: len(title_key)]).ratio()
+                if not key_dirs.get(title_key, set()) & key_dirs.get(target, set()) else 0.0,
+            )
+            if ratio >= CANONICAL_MATCH_THRESHOLD and (best is None or ratio > best[0]):
+                best = (ratio, target)
+        if best:
+            step[title_key] = best[1]
+
+    mapping: dict[str, str] = {}
+    for title in set(titles):
+        current, seen = key(title), set()
+        while current in step and current not in seen:
+            seen.add(current)
+            current = step[current]
+        mapping[title] = by_key[current]
+    return mapping
+
+
+def plan_moves(input_dir: Path, output_dir: Path, recursive: bool = True) -> list[PlannedMove]:
+    input_dir = input_dir.resolve()
+    output_dir = output_dir.resolve()
+    exclude = output_dir if output_dir != input_dir else None
+    files = [path.resolve() for path in find_mp3s(input_dir, recursive, exclude)]
+    ancestors = {path: _ancestors(path, input_dir) for path in files}
+    names = {path: [folder.name for folder in ancestors[path]] for path in files}
+    archive_roots = {
+        path: output_dir / "Archived Music"
+        if input_dir.name.casefold() == "archived music"
+        or any(folder.name.casefold() == "archived music" for folder in ancestors[path])
+        else output_dir
+        for path in files
+    }
+
+    # Folders that a file directly inside names as the song title also title
+    # nested files such as "Slow Tracks/full_mix-very slow keychange.mp3". A
+    # category folder such as "Christmas" is never named by its own files.
+    title_folders: set[Path] = set()
+    exact_folders: set[Path] = set()
+    for path in files:
+        parsed = parse_filename(path.stem, names[path])
+        if parsed and parsed.title_folder:
+            folder = next(f for f in ancestors[path] if f.name == parsed.title_folder)
+            nearest = next((f for f in ancestors[path] if not part_folder(f.name)), None)
+            if folder != nearest:
+                continue
+            title_folders.add(folder)
+            if parsed.exact_folder:
+                exact_folders.add(folder)
+
+    parsed_files = {
+        path: parse_filename(
+            path.stem,
+            names[path],
+            [f.name for f in ancestors[path] if f in title_folders],
+            [f.name for f in ancestors[path] if f in exact_folders],
+        )
+        for path in files
+    }
+
+    # Files that inherit a folder's title follow the title their siblings
+    # spelled out, e.g. "A Dream is a Wish Your Heart Makes".
+    sibling_titles: dict[Path, Counter[str]] = {}
+    for path, parsed in parsed_files.items():
+        if parsed and parsed.title_folder and not parsed.inherited:
+            folder = next(f for f in ancestors[path] if f.name == parsed.title_folder)
+            sibling_titles.setdefault(folder, Counter())[parsed.title] += 1
+    for path, parsed in parsed_files.items():
+        if parsed and parsed.inherited:
+            folder = next(f for f in ancestors[path] if f.name == parsed.title_folder)
+            if folder in sibling_titles:
+                parsed.title = sibling_titles[folder].most_common(1)[0][0]
+
+    canonical_by_root: dict[Path, dict[str, str]] = {}
+    for root in set(archive_roots.values()):
+        group = {path: parsed for path, parsed in parsed_files.items() if archive_roots[path] == root and parsed}
+        fuzzy = {parsed.title for parsed in group.values() if parsed.title_folder is None}
+        existing = [p.name for p in root.iterdir() if p.is_dir()] if root.is_dir() else []
+        key_dirs: dict[str, set[Path]] = {}
+        for path, parsed in group.items():
+            key_dirs.setdefault(key(parsed.title), set()).add(path.parent)
+        canonical_by_root[root] = _canonical_titles([parsed.title for parsed in group.values()], fuzzy, existing, key_dirs)
+
+    planned: list[PlannedMove] = []
+    claimed: set[str] = set()
+    for path in files:
+        parsed = parsed_files[path]
+        if parsed is not None:
+            canonical = canonical_by_root[archive_roots[path]]
+            parsed.title = canonical.get(parsed.title, parsed.title)
+        if parsed is None or not safe_name(parsed.title):
+            planned.append(PlannedMove(path, None, parsed, "could not determine song title"))
+            continue
+
+        destination = archive_roots[path] / safe_name(parsed.title) / f"{safe_name(parsed.filename)}.mp3"
+        claim = str(destination).casefold()
+        if destination == path:
+            reason = "already organized"
+        elif claim in claimed:
+            reason = "another file in this run uses the same destination"
+        elif destination.exists():
+            reason = "destination already exists"
+        else:
+            reason = None
+            claimed.add(claim)
+        planned.append(PlannedMove(path, destination, parsed, reason))
+    return planned
+
+
+def apply_moves(planned: list[PlannedMove], copy: bool = False) -> int:
+    """Move (or copy, keeping the source) each planned file; return the count."""
+    moved = 0
+    for move in planned:
+        if move.skip_reason or move.destination is None:
+            continue
+        move.destination.parent.mkdir(parents=True, exist_ok=True)
+        if copy:
+            shutil.copy2(move.source, move.destination)
+        else:
+            shutil.move(str(move.source), str(move.destination))
+        moved += 1
+    return moved

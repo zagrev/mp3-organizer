@@ -1,0 +1,161 @@
+import io
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from mp3_organizer.__main__ import main
+from mp3_organizer.organizer import PlannedMove, apply_moves, plan_moves
+
+SAMPLES = Path(__file__).with_name("sample_paths.txt")
+
+
+class OrganizerTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.input = self.root / "in"
+        self.output = self.root / "out"
+
+    def touch(self, relative, base=None):
+        path = (base or self.input) / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(relative.encode())
+        return path
+
+    def test_dry_run_reports_without_moving(self):
+        source = self.touch("Caroline/caroline_-_bari.mp3")
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            main([str(self.input), str(self.output), "--dry-run"])
+        self.assertTrue(source.exists())
+        self.assertFalse(self.output.exists())
+        self.assertIn("Caroline - Baritone.mp3", stdout.getvalue())
+
+    def test_rejects_paths_merged_by_trailing_backslash_quoting(self):
+        source = self.touch("Caroline/caroline_-_bari.mp3")
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            main([f'{self.input}" {self.output}\\ --dry-run'])
+        self.assertTrue(source.exists())
+        self.assertFalse(self.output.exists())
+
+    def test_copy_keeps_originals(self):
+        source = self.touch("Caroline/caroline_-_bari.mp3")
+        with redirect_stdout(io.StringIO()):
+            main([str(self.input), str(self.output), "--copy"])
+        self.assertTrue(source.exists())
+        self.assertEqual((self.output / "Caroline" / "Caroline - Baritone.mp3").read_bytes(), source.read_bytes())
+
+    def test_moves_sample_tree_into_song_folders(self):
+        for line in SAMPLES.read_text().splitlines():
+            self.touch(line)
+        planned = plan_moves(self.input, self.output)
+        self.assertEqual(apply_moves(planned), len([m for m in planned if not m.skip_reason]))
+
+        moved = self.output / "I've Been Working on the Railroad" / (
+            "I've Been Working on the Railroad - Full Mix - very slow keychange.mp3")
+        self.assertEqual(moved.read_bytes(),
+                         b"Polecat II/I_ve Been Working on the Railroad/Slow Tracks/full_mix-very slow keychange.mp3")
+        self.assertTrue((self.output / "Kokomo" / "Kokomo - Baritone - panned - Db.mp3").exists())
+        skipped = [m for m in planned if m.skip_reason]
+        self.assertEqual([m.source.name for m in skipped], ["01-Keep-the-Whole-World-Singing-Full-Mix.mp3"])
+        self.assertTrue(skipped[0].source.exists())
+
+    def test_skips_existing_destination_without_overwriting(self):
+        source = self.touch("Caroline/caroline_-_bari.mp3")
+        existing = self.touch("Caroline/Caroline - Baritone.mp3", self.output)
+        planned = plan_moves(self.input, self.output)
+        self.assertEqual(planned[0].skip_reason, "destination already exists")
+        self.assertEqual(apply_moves(planned), 0)
+        self.assertTrue(source.exists())
+        self.assertEqual(existing.read_bytes(), b"Caroline/Caroline - Baritone.mp3")
+
+    def test_skip_output_shows_destination_and_reason(self):
+        source = self.touch("Caroline/caroline_-_bari.mp3")
+        existing = self.touch("Caroline/Caroline - Baritone.mp3", self.output)
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            main([str(self.input), str(self.output), "--copy", "--dry-run"])
+        self.assertIn(
+            f"SKIP  {source.relative_to(self.input)}  ->  {existing.relative_to(self.output)}"
+            "  (destination already exists)",
+            stdout.getvalue(),
+        )
+
+    def test_skip_output_handles_unknown_destination(self):
+        source = self.touch("unknown.mp3")
+        planned = [PlannedMove(source, None, skip_reason="could not determine song title")]
+        stdout = io.StringIO()
+        with patch("mp3_organizer.__main__.plan_moves", return_value=planned), redirect_stdout(stdout):
+            main([str(self.input), str(self.output), "--dry-run"])
+        self.assertIn("SKIP  unknown.mp3  (could not determine song title)", stdout.getvalue())
+
+    def test_ignores_output_folder_inside_input(self):
+        self.touch("Caroline/caroline_-_bari.mp3")
+        self.touch("out/Caroline/Caroline - Bass.mp3")
+        planned = plan_moves(self.input, self.input / "out")
+        self.assertEqual([m.source.name for m in planned], ["caroline_-_bari.mp3"])
+
+    def test_archived_tracks_are_separate_from_active_tracks(self):
+        active = self.touch("Caroline/caroline_-_bari.mp3")
+        archived = self.touch("Collection/archived music/Caroline/caroline_-_bari.mp3")
+        existing = self.touch("Archived Music/Caroline/Caroline - Baritone.mp3", self.output)
+        planned = {m.source: m for m in plan_moves(self.input, self.output)}
+        self.assertEqual(planned[active].destination, self.output / "Caroline" / "Caroline - Baritone.mp3")
+        self.assertIsNone(planned[active].skip_reason)
+        self.assertEqual(planned[archived].destination, existing)
+        self.assertEqual(planned[archived].skip_reason, "destination already exists")
+
+    def test_archive_root_preserves_archive_and_copies_tracks(self):
+        source = self.touch("Archived Music/Caroline/caroline_-_bari.mp3")
+        archive_root = self.input / "Archived Music"
+        planned = plan_moves(archive_root, self.output)
+        destination = self.output / "Archived Music" / "Caroline" / "Caroline - Baritone.mp3"
+        self.assertEqual(planned[0].destination, destination)
+        self.assertEqual(apply_moves(planned, copy=True), 1)
+        self.assertEqual(destination.read_bytes(), source.read_bytes())
+
+    def test_archived_track_reuses_existing_archive_song_folder(self):
+        self.touch("Archived Music/Lida Rose/lida rose - lead.mp3")
+        (self.output / "Lida Rose").mkdir(parents=True)
+        (self.output / "Archived Music" / "Lida rose").mkdir(parents=True)
+        planned = plan_moves(self.input, self.output)
+        self.assertEqual(
+            planned[0].destination,
+            self.output / "Archived Music" / "Lida rose" / "Lida rose - Lead.mp3",
+        )
+
+    def destinations(self):
+        return sorted(str(m.destination.relative_to(self.output)) for m in plan_moves(self.input, self.output))
+
+    def test_category_folder_does_not_title_nested_songs(self):
+        self.touch("Christmas/Collection/Christmas Tree - Lead.mp3")
+        self.touch("Christmas/Collection/Silent Night - Lead.mp3")
+        self.assertEqual(self.destinations(), [str(Path("Christmas Tree/Christmas Tree - Lead.mp3")),
+                                               str(Path("Silent Night/Silent Night - Lead.mp3"))])
+
+    def test_merges_abbreviations_across_folders_but_not_versions_in_one_folder(self):
+        self.touch("Songs/Tenor/03 Angels From the Realm - Tenor.mp3")
+        self.touch("Songs/Bass/03 Angels from the Realms of Glory - Bass.mp3")
+        self.touch("Mix/Home For The Holidays.mp3")
+        self.touch("Mix/Home For The Holidays New with Tag.mp3")
+        self.assertEqual(self.destinations(), sorted(str(Path(p)) for p in [
+            "Angels from the Realms of Glory/Angels from the Realms of Glory - Tenor.mp3",
+            "Angels from the Realms of Glory/Angels from the Realms of Glory - Bass.mp3",
+            "Home For The Holidays/Home For The Holidays.mp3",
+            "Home For The Holidays New with Tag/Home For The Holidays New with Tag.mp3",
+        ]))
+
+    def test_adopts_only_cleanly_named_existing_folders(self):
+        self.touch("Midnight Rose/Midnight Rose - Lead.mp3")
+        self.touch("Lida Rose/lida rose - lead.mp3")
+        (self.output / "Midnight_Rose").mkdir(parents=True)
+        (self.output / "Lida rose").mkdir(parents=True)
+        self.assertEqual(self.destinations(), [str(Path("Lida rose/Lida rose - Lead.mp3")),
+                                               str(Path("Midnight Rose/Midnight Rose - Lead.mp3"))])
+
+
+if __name__ == "__main__":
+    unittest.main()

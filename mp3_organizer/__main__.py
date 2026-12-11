@@ -1,0 +1,64 @@
+"""Command-line interface: python -m mp3_organizer INPUT OUTPUT [--dry-run] [--copy]."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from .organizer import apply_moves, plan_moves
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="mp3-organizer",
+        description=(
+            "Move (or copy) MP3 learning tracks into OUTPUT/<Song Title>/"
+            "<Song Title> - <Vocal Part> - <details>.mp3"
+        ),
+    )
+    parser.add_argument("input", type=Path, help="folder to search for MP3 files")
+    parser.add_argument("output", type=Path, help="folder to move organized files into")
+    parser.add_argument("--dry-run", action="store_true", help="show planned moves without changing files")
+    parser.add_argument("--no-recursive", dest="recursive", action="store_false", help="do not search subfolders")
+    parser.add_argument("--copy", action="store_true", help="copy files, leaving the originals in place")
+    argv = sys.argv[1:] if argv is None else argv
+    # Windows PowerShell 5.1 passes 'C:\A B\' as "C:\A B\", where \" escapes
+    # the closing quote and merges the following arguments (even --dry-run)
+    # into this one. Paths cannot contain quotes, so refuse rather than guess.
+    if any('"' in arg for arg in argv):
+        parser.error(
+            "an argument contains a double quote, which usually means a quoted path "
+            "ended in a backslash and merged with the arguments after it. "
+            "Remove the trailing backslash, e.g. 'C:\\Music\\Learning Tracks'."
+        )
+    args = parser.parse_args(argv)
+
+    if not args.input.is_dir():
+        parser.error(f"input folder does not exist: {args.input}")
+
+    planned = plan_moves(args.input, args.output, args.recursive)
+    input_root = args.input.resolve()
+    output_root = args.output.resolve()
+    skipped = 0
+    for move in planned:
+        source = move.source.relative_to(input_root)
+        if move.skip_reason:
+            skipped += 1
+            destination = f"  ->  {move.destination.relative_to(output_root)}" if move.destination is not None else ""
+            print(f"SKIP  {source}{destination}  ({move.skip_reason})")
+        else:
+            print(f"{'COPY' if args.copy else 'MOVE'}  {source}  ->  {move.destination.relative_to(output_root)}")
+
+    if args.dry_run:
+        verb = "copied" if args.copy else "moved"
+        print(f"\nDry run: {len(planned) - skipped} file(s) would be {verb}, {skipped} skipped.")
+        return 0
+
+    moved = apply_moves(planned, copy=args.copy)
+    print(f"\n{'Copied' if args.copy else 'Moved'} {moved} file(s), skipped {skipped}.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
