@@ -293,6 +293,50 @@ class OrganizerTest(unittest.TestCase):
         )
         self.assertTrue(all(not move.skip_reason for move in planned.values()))
 
+    def test_custom_container_file_routes_tracks_and_pdfs(self):
+        config = self.root / "containers.txt"
+        config.write_text("# Special collections\nHoliday Music\nArchive\n", encoding="utf-8")
+        track = self.touch("holiday music/Archive/Caroline/caroline_-_bari.mp3")
+        score = self.touch("holiday music/Archive/Caroline/Score.pdf")
+        planned = {m.source: m for m in plan_moves(self.input, self.output, containers_file=config)}
+        destination = self.output / "Holiday Music" / "Archive" / "Caroline"
+        self.assertEqual(planned[track].destination, destination / "Caroline - Baritone.mp3")
+        self.assertEqual(planned[score].destination, destination / "Caroline - Score.pdf")
+
+    def test_container_file_override_replaces_defaults_and_can_be_empty(self):
+        config = self.root / "containers.txt"
+        config.write_text("", encoding="utf-8")
+        source = self.touch("Christmas/Caroline/caroline_-_bari.mp3")
+        planned = plan_moves(self.input, self.output, containers_file=config)
+        self.assertEqual(planned[0].source, source)
+        self.assertEqual(planned[0].destination, self.output / "Caroline" / "Caroline - Baritone.mp3")
+
+    def test_cli_uses_container_file_in_dry_run(self):
+        config = self.root / "containers.txt"
+        config.write_text("Special Collection\n", encoding="utf-8")
+        source = self.touch("special collection/Caroline/caroline_-_bari.mp3")
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            self.assertEqual(main([str(self.input), str(self.output), "--containers-file", str(config), "--dry-run"]), 0)
+        self.assertIn(str(Path("Special Collection/Caroline/Caroline - Baritone.mp3")), stdout.getvalue())
+        self.assertTrue(source.exists())
+        self.assertFalse(self.output.exists())
+
+    def test_cli_rejects_missing_or_invalid_container_files_before_moving(self):
+        source = self.touch("Caroline/caroline_-_bari.mp3")
+        config = self.root / "containers.txt"
+        for contents in (None, "../escape\n", "Holiday\nholiday\n", "Invalid:name\n"):
+            with self.subTest(contents=contents):
+                if contents is not None:
+                    config.write_text(contents, encoding="utf-8")
+                stderr = io.StringIO()
+                with redirect_stderr(stderr), self.assertRaises(SystemExit) as result:
+                    main([str(self.input), str(self.output), "--containers-file", str(config)])
+                self.assertEqual(result.exception.code, 2)
+                self.assertIn("container", stderr.getvalue().lower())
+                self.assertTrue(source.exists())
+                self.assertFalse(self.output.exists())
+
     def test_christmas_track_reuses_existing_christmas_song_folder(self):
         self.touch("Christmas/Lida Rose/lida rose - lead.mp3")
         (self.output / "Lida Rose").mkdir(parents=True)
