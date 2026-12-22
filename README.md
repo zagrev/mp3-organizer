@@ -20,7 +20,11 @@ separately.
 
 ## Usage
 
-Requires Python 3.10+ and has no third-party dependencies.
+Requires Python 3.10+ and Mutagen. Install the project and its dependencies with:
+
+```powershell
+python -m pip install -e .
+```
 
 ```powershell
 # Preview first
@@ -33,6 +37,13 @@ python -m mp3_organizer "D:\Learning Tracks" "D:\Song Library"
 python -m mp3_organizer "D:\Learning Tracks" "D:\Song Library" --copy
 ```
 
+When an MP3 is moved or copied, its ID3 Title tag is set to the parsed song
+title followed by the vocal part, separated by ` - ` when a part is detected.
+A leading number in the filename, such as `03_` or `03 -`, sets the Track tag
+to that number. If there is no leading number, an existing Track tag is left
+unchanged. Copy mode leaves the source file untouched, and dry runs never write
+tags.
+
 Options:
 
 - `--dry-run`: print planned moves without changing files.
@@ -40,13 +51,15 @@ Options:
 - `--overwrite`: replace existing destination files. Combine with `--dry-run` to
   preview which files would be replaced.
 - `--no-recursive`: only process MP3s and PDFs directly inside the input folder.
+- `--containers-file`: read container folder names from a UTF-8 file, one per
+  line. Blank lines and lines starting with `#` are ignored. Providing this file
+  replaces the default `Archived Music` and `Christmas` containers; an empty file
+  disables all containers.
 
 In Windows PowerShell 5.1, don't end a quoted path with a backslash
 (`'D:\Learning Tracks\'`): Windows reads `\"` as an escaped quote and merges the
 following arguments, including `--dry-run`, into the path. The command refuses
 to run when it detects this.
-
-Optionally install the `mp3-organizer` command with `pip install -e .`.
 
 ## How names are interpreted
 
