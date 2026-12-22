@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections import Counter
 from pathlib import Path
 
 from .organizer import apply_moves, plan_moves
@@ -55,24 +56,39 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"container configuration error: {error}")
     input_root = args.input.resolve()
     output_root = args.output.resolve()
-    skipped = 0
+    skipped_by_reason: Counter[str] = Counter()
     for move in planned:
         source = move.source.relative_to(input_root)
         if move.skip_reason:
-            skipped += 1
+            skipped_by_reason[move.skip_reason] += 1
             destination = f"  ->  {move.destination.relative_to(output_root)}" if move.destination is not None else ""
             print(f"SKIP  {source}{destination}  ({move.skip_reason})")
         else:
             suffix = "  (overwrite)" if move.will_overwrite else ""
             print(f"{'COPY' if args.copy else 'MOVE'}  {source}  ->  {move.destination.relative_to(output_root)}{suffix}")
 
+    skipped = sum(skipped_by_reason.values())
+    overwrites = sum(move.will_overwrite for move in planned)
     if args.dry_run:
         verb = "copied" if args.copy else "moved"
-        print(f"\nDry run: {len(planned) - skipped} file(s) would be {verb}, {skipped} skipped.")
-        return 0
+        eligible = len(planned) - skipped
+        print(
+            f"\nDry run: {eligible:,} file(s) would be {verb} "
+            f"({overwrites:,} existing destination(s) would be overwritten), "
+            f"{skipped:,} skipped."
+        )
+    else:
+        moved = apply_moves(planned, copy=args.copy, overwrite=args.overwrite)
+        print(
+            f"\n{'Copied' if args.copy else 'Moved'} {moved:,} file(s), "
+            f"overwrote {overwrites:,} existing destination(s), "
+            f"skipped {skipped:,}."
+        )
 
-    moved = apply_moves(planned, copy=args.copy, overwrite=args.overwrite)
-    print(f"\n{'Copied' if args.copy else 'Moved'} {moved} file(s), skipped {skipped}.")
+    if skipped_by_reason:
+        print("Skipped by reason:")
+        for reason, count in sorted(skipped_by_reason.items()):
+            print(f"  {count:,}: {reason}")
     return 0
 
 

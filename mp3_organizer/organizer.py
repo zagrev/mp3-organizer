@@ -359,6 +359,9 @@ def apply_moves(planned: list[PlannedMove], copy: bool = False, overwrite: bool 
         else:
             shutil.move(str(move.source), str(move.destination))
         if move.destination.suffix.lower() == ".mp3" and move.parsed is not None:
-            _write_id3_tags(move.destination, move.parsed.title, move.track_number)
+            id3_title = move.parsed.title
+            if move.parsed.vocal_part:
+                id3_title = f"{id3_title} - {move.parsed.vocal_part}"
+            _write_id3_tags(move.destination, id3_title, move.track_number)
         moved += 1
     return moved
