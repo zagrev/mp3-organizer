@@ -5,6 +5,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from mutagen.id3 import ID3, TIT2, TPE1, TRCK
+
 from mp3_organizer.__main__ import main
 from mp3_organizer.organizer import PlannedMove, apply_moves, plan_moves
 
@@ -43,10 +45,56 @@ class OrganizerTest(unittest.TestCase):
 
     def test_copy_keeps_originals(self):
         source = self.touch("Caroline/caroline_-_bari.mp3")
+        original = source.read_bytes()
         with redirect_stdout(io.StringIO()):
             main([str(self.input), str(self.output), "--copy"])
         self.assertTrue(source.exists())
-        self.assertEqual((self.output / "Caroline" / "Caroline - Baritone.mp3").read_bytes(), source.read_bytes())
+        self.assertEqual(source.read_bytes(), original)
+        tags = ID3(self.output / "Caroline" / "Caroline - Baritone.mp3")
+        self.assertEqual(tags["TIT2"].text, ["Caroline"])
+        self.assertNotIn("TRCK", tags)
+
+    def test_copy_sets_title_and_leading_track_without_changing_source(self):
+        source = self.touch("Caroline/03_caroline_-_bari.mp3")
+        tags = ID3()
+        tags.add(TIT2(encoding=3, text="Old title"))
+        tags.add(TRCK(encoding=3, text="8"))
+        tags.add(TPE1(encoding=3, text="Singer"))
+        tags.save(source)
+        original = source.read_bytes()
+
+        with redirect_stdout(io.StringIO()):
+            main([str(self.input), str(self.output), "--copy"])
+
+        self.assertEqual(source.read_bytes(), original)
+        copied = ID3(self.output / "Caroline" / "Caroline - Baritone.mp3")
+        self.assertEqual(copied["TIT2"].text, ["Caroline"])
+        self.assertEqual(copied["TRCK"].text, ["03"])
+        self.assertEqual(copied["TPE1"].text, ["Singer"])
+
+    def test_move_updates_title_and_preserves_track_without_filename_number(self):
+        source = self.touch("Caroline/caroline_-_bari.mp3")
+        tags = ID3()
+        tags.add(TIT2(encoding=3, text="Old title"))
+        tags.add(TRCK(encoding=3, text="8"))
+        tags.save(source)
+
+        with redirect_stdout(io.StringIO()):
+            main([str(self.input), str(self.output)])
+
+        self.assertFalse(source.exists())
+        moved = ID3(self.output / "Caroline" / "Caroline - Baritone.mp3")
+        self.assertEqual(moved["TIT2"].text, ["Caroline"])
+        self.assertEqual(moved["TRCK"].text, ["8"])
+
+    def test_mp3_without_track_number_does_not_gain_track_tag(self):
+        self.touch("Caroline/caroline_-_bari.mp3")
+
+        with redirect_stdout(io.StringIO()):
+            main([str(self.input), str(self.output)])
+
+        tags = ID3(self.output / "Caroline" / "Caroline - Baritone.mp3")
+        self.assertNotIn("TRCK", tags)
 
     def test_pdfs_follow_song_folder_and_copy_mode(self):
         track = self.touch("Christmas/Caroline/caroline_-_bari.mp3")
@@ -60,7 +108,11 @@ class OrganizerTest(unittest.TestCase):
             (pdf_only, "Archived Music/Amazing Grace/Amazing Grace - Score.pdf"),
         ]:
             self.assertTrue(source.exists())
-            self.assertEqual((self.output / relative).read_bytes(), source.read_bytes())
+            destination = self.output / relative
+            if source.suffix.lower() == ".mp3":
+                self.assertEqual(ID3(destination)["TIT2"].text, ["Caroline"])
+            else:
+                self.assertEqual(destination.read_bytes(), source.read_bytes())
 
     def test_pdfs_follow_move_overwrite_and_dry_run(self):
         score = self.touch("Caroline/Caroline - Score.pdf")
@@ -133,8 +185,9 @@ class OrganizerTest(unittest.TestCase):
 
         moved = self.output / "I've Been Working on the Railroad" / (
             "I've Been Working on the Railroad - Full Mix - very slow keychange.mp3")
-        self.assertEqual(moved.read_bytes(),
-                         b"Polecat II/I_ve Been Working on the Railroad/Slow Tracks/full_mix-very slow keychange.mp3")
+        original_audio = b"Polecat II/I_ve Been Working on the Railroad/Slow Tracks/full_mix-very slow keychange.mp3"
+        self.assertTrue(moved.read_bytes().endswith(original_audio))
+        self.assertEqual(ID3(moved)["TIT2"].text, ["I've Been Working on the Railroad"])
         self.assertTrue((self.output / "Kokomo" / "Kokomo - Baritone - panned - Db.mp3").exists())
         skipped = [m for m in planned if m.skip_reason]
         self.assertEqual([m.source.name for m in skipped], ["01-Keep-the-Whole-World-Singing-Full-Mix.mp3"])
@@ -171,7 +224,9 @@ class OrganizerTest(unittest.TestCase):
                     args.append("--copy")
                 with redirect_stdout(io.StringIO()):
                     main(args)
-                self.assertEqual(existing.read_bytes(), expected)
+                self.assertEqual(ID3(existing)["TIT2"].text, ["Caroline"])
+                if copy:
+                    self.assertEqual(source.read_bytes(), expected)
                 self.assertEqual(source.exists(), copy)
 
     def test_overwrite_does_not_replace_multiple_sources_in_one_run(self):
@@ -249,7 +304,7 @@ class OrganizerTest(unittest.TestCase):
         destination = self.output / "Archived Music" / "Caroline" / "Caroline - Baritone.mp3"
         self.assertEqual(planned[0].destination, destination)
         self.assertEqual(apply_moves(planned, copy=True), 1)
-        self.assertEqual(destination.read_bytes(), source.read_bytes())
+        self.assertEqual(ID3(destination)["TIT2"].text, ["Caroline"])
 
     def test_archived_track_reuses_existing_archive_song_folder(self):
         self.touch("Archived Music/Lida Rose/lida rose - lead.mp3")
@@ -277,7 +332,7 @@ class OrganizerTest(unittest.TestCase):
         destination = self.output / "Christmas" / "Caroline" / "Caroline - Baritone.mp3"
         self.assertEqual(planned[0].destination, destination)
         self.assertEqual(apply_moves(planned, copy=True), 1)
-        self.assertEqual(destination.read_bytes(), source.read_bytes())
+        self.assertEqual(ID3(destination)["TIT2"].text, ["Caroline"])
 
     def test_nested_categories_keep_source_order(self):
         archived_christmas = self.touch("Archived Music/Christmas/Caroline/caroline_-_bari.mp3")

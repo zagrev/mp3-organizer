@@ -23,6 +23,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-recursive", dest="recursive", action="store_false", help="do not search subfolders")
     parser.add_argument("--copy", action="store_true", help="copy files, leaving the originals in place")
     parser.add_argument("--overwrite", action="store_true", help="replace existing destination files")
+    parser.add_argument(
+        "--containers-file",
+        type=Path,
+        help="UTF-8 file listing container folder names, one per line; replaces the defaults",
+    )
     argv = sys.argv[1:] if argv is None else argv
     # Windows PowerShell 5.1 passes 'C:\A B\' as "C:\A B\", where \" escapes
     # the closing quote and merges the following arguments (even --dry-run)
@@ -38,7 +43,16 @@ def main(argv: list[str] | None = None) -> int:
     if not args.input.is_dir():
         parser.error(f"input folder does not exist: {args.input}")
 
-    planned = plan_moves(args.input, args.output, args.recursive, overwrite=args.overwrite)
+    try:
+        planned = plan_moves(
+            args.input,
+            args.output,
+            args.recursive,
+            overwrite=args.overwrite,
+            containers_file=args.containers_file,
+        )
+    except ValueError as error:
+        parser.error(f"container configuration error: {error}")
     input_root = args.input.resolve()
     output_root = args.output.resolve()
     skipped = 0

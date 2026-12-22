@@ -7,6 +7,9 @@ name = "mp3-organizer"
 version = "0.1.0"
 description = "Organize barbershop learning-track MP3s into per-song folders"
 requires-python = ">=3.10"
+dependencies = [
+    "mutagen>=1.45.1",
+]
 
 [project.scripts]
 mp3-organizer = "mp3_organizer.__main__:main"

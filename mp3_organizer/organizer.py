@@ -9,9 +9,12 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
 
+from mutagen.id3 import ID3, ID3NoHeaderError, TIT2, TRCK
+
 from .parser import ParsedName, _part_folder as part_folder, key, parse_filename
 
 _INVALID_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_LEADING_TRACK_NUMBER = re.compile(r"^(\d+)(?=[\s_-])")
 CANONICAL_MATCH_THRESHOLD = 0.9
 MIN_CANONICAL_KEY_LENGTH = 8
 
@@ -23,11 +26,43 @@ class PlannedMove:
     parsed: ParsedName | None = None
     skip_reason: str | None = None
     will_overwrite: bool = False
+    track_number: str | None = None
 
 
 def safe_name(name: str) -> str:
     """Make a name valid as a Windows/macOS/Linux path component."""
     return _INVALID_CHARS.sub("", name).strip().rstrip(".").strip()
+
+
+def _load_containers(path: Path) -> dict[str, str]:
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError) as error:
+        raise ValueError(f"could not read container file {path}: {error}") from error
+
+    containers: dict[str, str] = {}
+    for line_number, line in enumerate(lines, start=1):
+        name = line.strip()
+        if not name or name.startswith("#"):
+            continue
+        if safe_name(name) != name or name in {".", ".."}:
+            raise ValueError(f"invalid container name on line {line_number}: {name!r}")
+        normalized = name.casefold()
+        if normalized in containers:
+            raise ValueError(f"duplicate container name on line {line_number}: {name!r}")
+        containers[normalized] = name
+    return containers
+
+
+def _write_id3_tags(path: Path, title: str, track_number: str | None) -> None:
+    try:
+        tags = ID3(path)
+    except ID3NoHeaderError:
+        tags = ID3()
+    tags.setall("TIT2", [TIT2(encoding=3, text=title)])
+    if track_number is not None:
+        tags.setall("TRCK", [TRCK(encoding=3, text=track_number)])
+    tags.save(path)
 
 
 def _find_files(input_dir: Path, suffix: str, recursive: bool, exclude: Path | None) -> list[Path]:
@@ -119,7 +154,13 @@ def _canonical_titles(
     return mapping
 
 
-def plan_moves(input_dir: Path, output_dir: Path, recursive: bool = True, overwrite: bool = False) -> list[PlannedMove]:
+def plan_moves(
+    input_dir: Path,
+    output_dir: Path,
+    recursive: bool = True,
+    overwrite: bool = False,
+    containers_file: Path | None = None,
+) -> list[PlannedMove]:
     input_dir = input_dir.resolve()
     output_dir = output_dir.resolve()
     exclude = output_dir if output_dir != input_dir else None
@@ -128,7 +169,11 @@ def plan_moves(input_dir: Path, output_dir: Path, recursive: bool = True, overwr
     all_files = files + pdf_files
     ancestors = {path: _ancestors(path, input_dir) for path in all_files}
     names = {path: [folder.name for folder in ancestors[path]] for path in all_files}
-    categories = {"archived music": "Archived Music", "christmas": "Christmas"}
+    categories = (
+        _load_containers(containers_file)
+        if containers_file is not None
+        else {"archived music": "Archived Music", "christmas": "Christmas"}
+    )
     destination_roots: dict[Path, Path] = {}
     for path in all_files:
         category_names: list[str] = []
@@ -207,7 +252,15 @@ def plan_moves(input_dir: Path, output_dir: Path, recursive: bool = True, overwr
         else:
             reason = None
             claimed.add(claim)
-        planned.append(PlannedMove(path, destination, parsed, reason, will_overwrite=exists and reason is None))
+        track_match = _LEADING_TRACK_NUMBER.match(path.stem) if path.suffix.lower() == ".mp3" else None
+        planned.append(PlannedMove(
+            path,
+            destination,
+            parsed,
+            reason,
+            will_overwrite=exists and reason is None,
+            track_number=track_match.group(1) if track_match else None,
+        ))
 
     for path in files:
         parsed = parsed_files[path]
@@ -305,5 +358,7 @@ def apply_moves(planned: list[PlannedMove], copy: bool = False, overwrite: bool 
             shutil.copy2(move.source, move.destination)
         else:
             shutil.move(str(move.source), str(move.destination))
+        if move.destination.suffix.lower() == ".mp3" and move.parsed is not None:
+            _write_id3_tags(move.destination, move.parsed.title, move.track_number)
         moved += 1
     return moved
